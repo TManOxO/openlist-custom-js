@@ -8,3 +8,7 @@
 | 功能 | 資料夾 | 檔案 | 狀態 |
 | --- | --- | --- | --- |
 | URL scheme 安裝按鈕分類 | [`url-scheme/`](./url-scheme/) | `install-buttons.js` | v1.0.0 |
+
+## 授權
+
+MIT，見 [`LICENSE`](./LICENSE)。
