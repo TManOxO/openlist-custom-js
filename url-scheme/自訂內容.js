@@ -1,0 +1,461 @@
+<!-- URL scheme -->
+<script>
+(() => {
+  const OLD_PREFIX = "itms-services://?action=download-manifest&url=";
+  const RESIDUAL_PREFIX = "apple-magnifier://install?url=";
+  const WRAPPER_ATTR = "data-scheme-multi-wrap";
+
+  // 頁面上殘留、需要搬入分類嘅原始按鈕
+  const RESIDUAL_SELECTOR = `a[href^="${RESIDUAL_PREFIX}"]`;
+
+  const processedAnchors = new WeakSet();
+  const claimedResiduals = new WeakSet();
+
+  // wrapper -> { rawUrl, sourceAnchor, parent, residualHref }
+  const wrappers = new Map();
+
+  // 可自行微調顏色
+  const COLORS = {
+    original: {
+      background: "#12345f",
+      color: "#7fc7ff",
+      border: "1px solid rgba(80, 150, 220, 0.25)"
+    },
+    scheme: {
+      background: "#073f46",
+      color: "#21c7cf",
+      border: "1px solid rgba(30, 200, 210, 0.18)"
+    }
+  };
+
+  // columns：每行「最多」幾格，實際格數唔會多過按鈕數量；
+  //          最後一行只淨返一粒時會自動拉成整行
+  // fill: false = 即使得一粒都保持 columns 格數，唔拉長
+  //
+  // source：
+  // original        = 保留 itms-services 原始連結（plist manifest）
+  // residual        = 用殘留 apple-magnifier 按鈕嘅完整連結（TrollStore 直裝 ipa）
+  // residualUrl     = 由殘留連結抽出已編碼 ipa URL，再套自己嘅 scheme
+  // residualDecoded = 同上，但先 decodeURIComponent（給要明文 URL 嘅 scheme）
+  // encoded         = 解碼 plist URL 後重新 encodeURIComponent
+  // raw             = 解碼 plist URL 後直接拼接
+  const GROUPS = [
+    {
+      title: "原始安裝",
+      columns: 2,
+      schemes: [
+        {
+          label: "安裝",
+          source: "original",
+          color: "original"
+        },
+        {
+          label: "TrollStore 直裝",
+          source: "residual",
+          color: "original"
+        }
+      ]
+    },
+    {
+      title: "Apple 安裝",
+      columns: 2,
+      schemes: [
+        {
+          label: "AltStore 安裝",
+          prefix: "altstore://install?url=",
+          source: "residualUrl"
+        },
+        {
+          label: "SideStore 安裝",
+          prefix: "sidestore://install?url=",
+          source: "residualUrl"
+        },
+        {
+          label: "Scarlet 安裝",
+          prefix: "scarlet://install=",
+          source: "residualUrl"
+        }
+      ]
+    },
+    {
+      title: "其他安裝",
+      columns: 1,
+      schemes: [
+        {
+          // 若 BariStore 唔接受 %20 形式，改 source 為 "residualDecoded"
+          label: "BariStore 安裝",
+          prefix: "ashell://baristore%20open%20ipa%20",
+          source: "residualUrl"
+        }
+      ]
+    }
+  ];
+
+  const RESIDUAL_SOURCES = ["residual", "residualUrl", "residualDecoded"];
+
+  // 由 itms-services 連結抽出 plist URL
+  function getRawUrl(anchor) {
+    const rawHref = anchor.getAttribute("href") || "";
+
+    if (!rawHref.startsWith(OLD_PREFIX)) return null;
+
+    let encodedUrl = rawHref.slice(OLD_PREFIX.length);
+    if (!encodedUrl) return null;
+
+    // 只喺「未解碼」階段截斷外層多餘參數，
+    // 保留 manifest 自身嘅 query（token、簽名等）
+    const ampIndex = encodedUrl.indexOf("&");
+    if (ampIndex !== -1) {
+      encodedUrl = encodedUrl.slice(0, ampIndex);
+    }
+
+    if (!encodedUrl) return null;
+
+    try {
+      return decodeURIComponent(encodedUrl);
+    } catch {
+      return encodedUrl;
+    }
+  }
+
+  // 由 apple-magnifier 連結抽出仍保持編碼嘅 ipa URL
+  function getResidualEncodedUrl(residualHref) {
+    if (!residualHref || !residualHref.startsWith(RESIDUAL_PREFIX)) return null;
+
+    let encoded = residualHref.slice(RESIDUAL_PREFIX.length);
+
+    // 同 getRawUrl 一樣：只喺「未解碼」階段截斷外層多餘參數，
+    // 保留 ipa URL 自身嘅 query（sign、token 等）
+    const ampIndex = encoded.indexOf("&");
+    if (ampIndex !== -1) {
+      encoded = encoded.slice(0, ampIndex);
+    }
+
+    return encoded || null;
+  }
+
+  function applyButtonColor(button, type) {
+    const color = COLORS[type] || COLORS.scheme;
+
+    button.style.backgroundColor = color.background;
+    button.style.color = color.color;
+    button.style.border = color.border;
+
+    button.querySelectorAll("span, div, p").forEach((el) => {
+      el.style.color = color.color;
+    });
+  }
+
+  function createButton(item, ctx, sourceAnchor) {
+    // 需要殘留 ipa 連結但頁面上搵唔到，就略過
+    if (RESIDUAL_SOURCES.includes(item.source) && !ctx.residualHref) {
+      return null;
+    }
+
+    const button = sourceAnchor.cloneNode(true);
+
+    if (item.source === "original") {
+      // 保留原始 itms-services 連結
+    } else if (item.source === "residual") {
+      button.setAttribute("href", ctx.residualHref);
+    } else if (item.source === "residualUrl") {
+      const encoded = getResidualEncodedUrl(ctx.residualHref);
+      if (!encoded) return null;
+      button.setAttribute("href", (item.prefix || "") + encoded);
+    } else if (item.source === "residualDecoded") {
+      const encoded = getResidualEncodedUrl(ctx.residualHref);
+      if (!encoded) return null;
+
+      let decoded;
+      try {
+        decoded = decodeURIComponent(encoded);
+      } catch {
+        return null;
+      }
+
+      button.setAttribute("href", (item.prefix || "") + decoded);
+    } else if (item.source === "raw") {
+      button.setAttribute("href", (item.prefix || "") + ctx.rawUrl);
+    } else {
+      // 預設 encoded：用 plist URL 重新編碼
+      button.setAttribute(
+        "href",
+        (item.prefix || "") + encodeURIComponent(ctx.rawUrl)
+      );
+    }
+
+    // 非 original 按鈕避免沿用原始 inline 事件及下載屬性
+    if (item.source !== "original") {
+      button.removeAttribute("onclick");
+      button.removeAttribute("download");
+    }
+
+    button.textContent = item.label;
+    button.style.display = "flex";
+    button.style.width = "100%";
+    button.style.justifyContent = "center";
+    button.style.alignItems = "center";
+    button.style.boxSizing = "border-box";
+    button.style.whiteSpace = "nowrap";
+
+    applyButtonColor(button, item.color || "scheme");
+
+    return button;
+  }
+
+  function createGroup(group, ctx, sourceAnchor) {
+    const buttons = [];
+
+    group.schemes.forEach((item) => {
+      const button = createButton(item, ctx, sourceAnchor);
+      if (button) buttons.push(button);
+    });
+
+    // 該分類完全冇可用按鈕就唔顯示
+    if (buttons.length === 0) return null;
+
+    const groupEl = document.createElement("div");
+    groupEl.style.width = "100%";
+    groupEl.style.marginTop = "18px";
+
+    const titleEl = document.createElement("div");
+    titleEl.textContent = group.title;
+    titleEl.style.width = "100%";
+    titleEl.style.textAlign = "center";
+    titleEl.style.fontWeight = "700";
+    titleEl.style.fontSize = "20px";
+    titleEl.style.marginBottom = "12px";
+    titleEl.style.color = "inherit";
+
+    const gridEl = document.createElement("div");
+    gridEl.style.display = "grid";
+
+    // group.columns 係「最多幾格」，實際格數唔可以多過按鈕數量，
+    // 所以單獨一粒時會自動變成全寬。
+    // 想某分類固定格數（即使得一粒都唔拉長），加 fill: false。
+    const cols =
+      group.fill === false
+        ? Math.max(1, group.columns || 1)
+        : Math.max(1, Math.min(group.columns || 1, buttons.length));
+
+    gridEl.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+    gridEl.style.gap = "12px";
+    gridEl.style.width = "100%";
+
+    buttons.forEach((button, index) => {
+      // 最後一行只淨返一粒時，拉成整行闊度
+      if (cols > 1) {
+        const isLast = index === buttons.length - 1;
+        const isOddRow = buttons.length % cols !== 0;
+
+        if (isLast && isOddRow) {
+          button.style.gridColumn = `span ${cols}`;
+        }
+      }
+
+      gridEl.appendChild(button);
+    });
+
+    groupEl.appendChild(titleEl);
+    groupEl.appendChild(gridEl);
+
+    return groupEl;
+  }
+
+  // 重新渲染整個 wrapper（殘留按鈕遲到時會用到）
+  function renderWrapper(wrapper, ctx, sourceAnchor) {
+    wrapper.innerHTML = "";
+
+    GROUPS.forEach((group) => {
+      const groupEl = createGroup(group, ctx, sourceAnchor);
+      if (groupEl) wrapper.appendChild(groupEl);
+    });
+  }
+
+  function collectResiduals(scope) {
+    const list = [];
+    const root = scope || document;
+
+    root.querySelectorAll(RESIDUAL_SELECTOR).forEach((el) => {
+      if (!el.isConnected) return;
+      if (el.closest(`[${WRAPPER_ATTR}]`)) return;
+      if (claimedResiduals.has(el)) return;
+
+      const href = el.getAttribute("href");
+      if (href) list.push({ el, href });
+    });
+
+    return list;
+  }
+
+  // 由殘留按鈕向上搵最近嘅 wrapper
+  function findWrapperNear(el) {
+    let node = el.parentElement;
+
+    while (node && node !== document.documentElement) {
+      const wrapper = node.querySelector(`[${WRAPPER_ATTR}]`);
+      if (wrapper) return wrapper;
+      node = node.parentElement;
+    }
+
+    return null;
+  }
+
+  function useResidual(wrapper, picked) {
+    const rec = wrappers.get(wrapper);
+    if (!rec || rec.residualHref || !picked) return false;
+
+    rec.residualHref = picked.href;
+
+    renderWrapper(
+      wrapper,
+      { rawUrl: rec.rawUrl, residualHref: picked.href },
+      rec.sourceAnchor
+    );
+
+    claimedResiduals.add(picked.el);
+    picked.el.remove();
+
+    return true;
+  }
+
+  function syncResiduals() {
+    // 移除已脫離 DOM 嘅 wrapper 記錄
+    wrappers.forEach((rec, wrapper) => {
+      if (!wrapper.isConnected) wrappers.delete(wrapper);
+    });
+
+    // 已建立但未有殘留連結：先喺自己所在範圍搵
+    wrappers.forEach((rec, wrapper) => {
+      if (rec.residualHref) return;
+
+      // 父層可能已被框架局部換走，改用 wrapper 實際位置
+      const scope =
+        rec.parent && rec.parent.isConnected
+          ? rec.parent
+          : wrapper.parentElement;
+
+      if (!scope) return;
+
+      const candidates = collectResiduals(scope);
+      if (candidates.length === 0) return;
+
+      useResidual(wrapper, candidates[0]);
+    });
+
+    // 仍未歸屬嘅殘留按鈕
+    const leftovers = collectResiduals(document);
+    if (leftovers.length === 0) return;
+
+    const liveWrappers = Array.from(wrappers.keys()).filter(
+      (w) => w.isConnected
+    );
+
+    // 全頁只有一組 wrapper + 一粒殘留：直接配對
+    if (leftovers.length === 1 && liveWrappers.length === 1) {
+      useResidual(liveWrappers[0], leftovers[0]);
+      return;
+    }
+
+    leftovers.forEach((picked) => {
+      const wrapper = findWrapperNear(picked.el);
+      if (!wrapper) return;
+
+      useResidual(wrapper, picked);
+    });
+  }
+
+  function enhanceLink(anchor) {
+    if (!anchor || processedAnchors.has(anchor)) return;
+    if (anchor.closest(`[${WRAPPER_ATTR}]`)) return;
+
+    const parent = anchor.parentElement;
+    if (!parent) return;
+
+    // 同一容器已經生成過，唔再重複
+    if (parent.querySelector(`[${WRAPPER_ATTR}]`)) return;
+
+    const rawUrl = getRawUrl(anchor);
+    if (!rawUrl || GROUPS.length === 0) return;
+
+    processedAnchors.add(anchor);
+
+    // 生成前先試同一父容器有冇殘留按鈕
+    const localCandidates = collectResiduals(parent);
+    const picked = localCandidates[0] || null;
+
+    const ctx = {
+      rawUrl: rawUrl,
+      residualHref: picked ? picked.href : null
+    };
+
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute(WRAPPER_ATTR, "1");
+    wrapper.style.display = "block";
+    wrapper.style.width = "100%";
+
+    renderWrapper(wrapper, ctx, anchor);
+
+    anchor.replaceWith(wrapper);
+
+    wrappers.set(wrapper, {
+      rawUrl: rawUrl,
+      sourceAnchor: anchor,
+      parent: parent,
+      residualHref: ctx.residualHref
+    });
+
+    if (picked) {
+      claimedResiduals.add(picked.el);
+      picked.el.remove();
+    }
+  }
+
+  function scan(root = document) {
+    if (root && root.querySelectorAll) {
+      root
+        .querySelectorAll(`a[href^="${OLD_PREFIX}"]`)
+        .forEach(enhanceLink);
+    }
+
+    syncResiduals();
+  }
+
+  let rafId = null;
+
+  function scheduleScan() {
+    if (rafId !== null) return;
+
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      scan(document);
+    });
+  }
+
+  const observer = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+
+        scheduleScan();
+        return;
+      }
+    }
+  });
+
+  function start() {
+    scan(document);
+
+    observer.observe(document.body || document.documentElement, {
+      childList: true,
+      subtree: true
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", start, { once: true });
+  } else {
+    start();
+  }
+})();
+</script>
