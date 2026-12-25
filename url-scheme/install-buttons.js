@@ -1,17 +1,20 @@
 /* ============================================================
  * OpenList URL Scheme 多按鈕分類腳本
+ * v1.1.0
  * ------------------------------------------------------------
  * 用途：
  *   1. 將 OpenList 原始 itms-services 安裝連結轉成多個
- *      安裝器按鈕（AltStore / SideStore / Scarlet / BariStore 等）。
+ *      安裝器按鈕（AltStore / SideStore / Feather / Scarlet /
+ *      BariStore 等）。
  *   2. 按分類顯示，單獨一粒按鈕自動拉滿整行；尾行落單時跨滿列。
  *   3. 自動搬移頁面殘留的 apple-magnifier 直裝按鈕（IPA），
  *      並處理殘留按鈕延遲渲染的情況。
  *
  * 接入方式（擇一）：
  *   - jsDelivr / raw 連結載入：
- *       <script src="https://cdn.jsdelivr.net/gh/<USER>/<REPO>@<TAG>/openlist-scheme-buttons.js"></script>
- *   - 或使用 base64 內聯 loader（見 README.md）。
+ *       <script src="https://cdn.jsdelivr.net/gh/<USER>/<REPO>@<TAG>/url-scheme/install-buttons.js"></script>
+ *   - 或使用 base64 內聯 loader（見 loader-base64.txt）。
+ *   - 或把本檔全文貼入後台「自訂內容」，外圍包一層 <script>。
  *
  * 設定重點：
  *   - GROUPS：分類、按鈕文字、prefix、source、columns。
@@ -20,10 +23,18 @@
  * source 模式：
  *   original        = 保留 itms-services 原始連結（plist manifest）
  *   residual        = 用殘留 apple-magnifier 按鈕完整連結（TrollStore 直裝 IPA）
- *   residualUrl     = 由殘留連結抽出已編碼 IPA URL，再套自己的 scheme
- *   residualDecoded = 同上，但先 decodeURIComponent（給要明文 URL 的 scheme）
+ *   residualUrl     = 由殘留連結抽出「仍然編碼」的 IPA URL，再套自己的 scheme
+ *                     （適合 altstore:// sidestore:// 這類 ?url= 收編碼值的 scheme）
+ *   residualDecoded = 同上，但先 decodeURIComponent
+ *                     （適合要求明文 URL 的 scheme，例如 feather://install/<url>）
  *   encoded         = 解碼 plist URL 後重新 encodeURIComponent
  *   raw             = 解碼 plist URL 後直接拼接
+ *
+ * 注意：
+ *   - Feather 只認 https 明文連結，格式是 feather://install/<https-url>，
+ *     所以必須用 residualDecoded；傳 %3A%2F%2F 這類編碼值會沒有反應。
+ *   - Scarlet、BariStore 沒有公開 scheme 文件，若真機點落沒反應，
+ *     改該項的 prefix / source 組合再試（見各項註解）。
  * ============================================================ */
 (() => {
   const OLD_PREFIX = "itms-services://?action=download-manifest&url=";
@@ -58,7 +69,7 @@
   // fill: false = 即使得一粒都保持 columns 格數，唔拉長
   const GROUPS = [
     {
-      title: "原始安裝",
+      title: "Apple 安裝",
       columns: 2,
       schemes: [
         {
@@ -74,7 +85,7 @@
       ]
     },
     {
-      title: "Apple 安裝",
+      title: "Sideload",
       columns: 2,
       schemes: [
         {
@@ -86,20 +97,35 @@
           label: "SideStore 安裝",
           prefix: "sidestore://install?url=",
           source: "residualUrl"
-        },
-        {
-          label: "Scarlet 安裝",
-          prefix: "scarlet://install=",
-          source: "residualUrl"
         }
       ]
     },
     {
-      title: "其他安裝",
+      title: "APP Signer",
+      columns: 2,
+      schemes: [
+        {
+          // Feather 只認 https 明文連結，格式係 feather://install/<https-url>
+          // 所以一定要用 residualDecoded，唔可以傳 %3A%2F%2F 呢種編碼值
+          label: "Feather 安裝",
+          prefix: "feather://install/",
+          source: "residualDecoded"
+        },
+        {
+          // Scarlet 未經官方文件確認。若蘋果機上點落冇反應，
+          // 先試改 prefix 為 "scarlet://install?url="，並把 source 改 residualUrl
+          label: "Scarlet 安裝",
+          prefix: "scarlet://install=",
+          source: "residualDecoded"
+        }
+      ]
+    },
+    {
+      title: "Sideloading",
       columns: 1,
       schemes: [
         {
-          // 若 BariStore 唔接受 %20 形式，改 source 為 "residualDecoded"
+          // 若 BariStore 唔接受 %20 形式，把 source 改 "residualDecoded"
           label: "BariStore 安裝",
           prefix: "ashell://baristore%20open%20ipa%20",
           source: "residualUrl"
@@ -220,7 +246,7 @@
     return button;
   }
 
-  function createGroup(group, ctx, sourceAnchor) {
+  function createGroup(group, ctx, sourceAnchor, isFirst) {
     const buttons = [];
 
     group.schemes.forEach((item) => {
@@ -233,7 +259,8 @@
 
     const groupEl = document.createElement("div");
     groupEl.style.width = "100%";
-    groupEl.style.marginTop = "18px";
+    // 第一組唔需要頂部間距，避免同原始卡片之間多一段空位
+    groupEl.style.marginTop = isFirst ? "0" : "18px";
 
     const titleEl = document.createElement("div");
     titleEl.textContent = group.title;
@@ -283,9 +310,14 @@
   function renderWrapper(wrapper, ctx, sourceAnchor) {
     wrapper.innerHTML = "";
 
+    let rendered = 0;
+
     GROUPS.forEach((group) => {
-      const groupEl = createGroup(group, ctx, sourceAnchor);
-      if (groupEl) wrapper.appendChild(groupEl);
+      const groupEl = createGroup(group, ctx, sourceAnchor, rendered === 0);
+      if (!groupEl) return;
+
+      wrapper.appendChild(groupEl);
+      rendered += 1;
     });
   }
 
@@ -475,3 +507,4 @@
     start();
   }
 })();
+//(註：內容由 AI 生成)
